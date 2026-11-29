@@ -605,6 +605,15 @@ run_foreground() {
     HEARTBEAT_PID=$!
   fi
 
+  local depth_arguments layer_count=99
+  local -a loop_arguments=()
+  depth_arguments=$("$PYTHON_BIN" -m qwen_omni_adapters.recurrence "$COMP_MODEL_GGUF") \
+    || die "invalid comprehension recurrence configuration"
+  if [[ -n "$depth_arguments" ]]; then
+    read -r -a loop_arguments <<<"$depth_arguments"
+    layer_count=all
+    COMP_SPEC_ARGS=()
+  fi
   log "starting CUDA comprehension on exact reservation $gpu_uuid"
   CUDA_VISIBLE_DEVICES="$gpu_uuid" \
   HIP_VISIBLE_DEVICES=-1 \
@@ -613,9 +622,10 @@ run_foreground() {
     -m "$COMP_MODEL_GGUF" \
     --mmproj "$COMP_PROJECTOR_GGUF" \
     --host 127.0.0.1 --port "$COMP_PORT" \
-    --jinja -ngl 99 -c "$COMP_CONTEXT_TOKENS" \
+    --jinja -ngl "$layer_count" -c "$COMP_CONTEXT_TOKENS" \
     --parallel "$COMP_PARALLEL_SLOTS" \
     "${COMP_SERVER_ARGS[@]}" \
+    "${loop_arguments[@]}" \
     "${COMP_SPEC_ARGS[@]}" \
     >"$LOG_DIR/comprehension.log" 2>&1 &
   COMP_PID=$!

@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from harness.history import ConversationHistory
+from qwen_omni_adapters.idle_power import IdlePowerBudget
 
 logger = logging.getLogger(__name__)
 
@@ -435,6 +436,7 @@ class PassiveMemory:
         self._closed = threading.Event()
         self._warned_full = False
         self._admit: Callable[[float], bool] | None = None
+        self._idle_power = IdlePowerBudget()
         self._thread = threading.Thread(
             target=self._work,
             name="omni-passive-memory",
@@ -488,6 +490,7 @@ class PassiveMemory:
                 f"; {faded} forgotten" if faded else "",
             )
             while not (self._closed.is_set() and self._jobs.empty()):
+                self._idle_power.can_start()
                 try:
                     event_id, text, kind = self._jobs.get(timeout=0.2)
                     queued = True
@@ -505,9 +508,9 @@ class PassiveMemory:
                     payload = getattr(embedder, "payload_gib", None)
                     required_gib = float(payload()) if callable(payload) else 0.0
                     while (
-                        self._admit is not None
-                        and not self._admit(required_gib)
-                        and not self._closed.is_set()
+                        not self._closed.is_set()
+                        and (not self._idle_power.can_start()
+                             or self._admit is not None and not self._admit(required_gib))
                     ):
                         # Work stays queued. If conversation or agent work is
                         # active, or live memory is tight, semantic memory waits.
@@ -515,10 +518,14 @@ class PassiveMemory:
                     if self._closed.is_set():
                         continue
                     index_event = getattr(store, "index_event", None)
-                    if callable(index_event):
-                        index_event(event_id, text, kind=kind)
-                    else:
-                        store.remember(text, kind=kind)
+                    started_at = self._idle_power.clock()
+                    try:
+                        if callable(index_event):
+                            index_event(event_id, text, kind=kind)
+                        else:
+                            store.remember(text, kind=kind)
+                    finally:
+                        self._idle_power.record_work(started_at)
                     self.history.consolidate(2)
                 except Exception as error:  # noqa: BLE001 - strictly best effort
                     logger.warning("background memory write failed: %s", error)

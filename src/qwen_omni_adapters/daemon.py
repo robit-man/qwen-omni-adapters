@@ -32,6 +32,7 @@ from qwen_omni_adapters.ollama_sidecar import (
     prepare_ollama_sidecar,
     resolve_ollama_sidecar,
 )
+from qwen_omni_adapters.recurrence import configured_loop_args
 from qwen_omni_adapters.voice_profiles import ensure_managed_voice_profile
 
 
@@ -1027,6 +1028,10 @@ class OmniDaemon:
         configured_slots = self.config.comprehension_parallel_slots
         parallel_candidate = concurrent_background_requested and configured_slots > 1 and not is_tegra()
         if self.config.enable_comprehension:
+            try:
+                loop_args = configured_loop_args(comprehension_model)
+            except (OSError, ValueError, KeyError) as error:
+                raise DaemonError(str(error)) from error
             server_command = [
                 str(_binary(self.config.repo_root, "llama-server", self.config.model)),
                 "-m",
@@ -1044,7 +1049,8 @@ class OmniDaemon:
                 # the smaller model-default image budget here.
                 *([] if split_projector else ["--image-min-tokens", "1024"]),
                 "-ngl",
-                "99",
+                "all" if loop_args else "99",
+                *loop_args,
                 "-c",
                 "{context}" if is_tegra() else str(
                     self.config.context_tokens * (configured_slots if parallel_candidate else 1)
@@ -1063,7 +1069,7 @@ class OmniDaemon:
                     ["--batch-size", "128", "--ubatch-size", "128", "--cache-ram", "0", "--no-cache-idle-slots"]
                     if split_projector else []
                 ),
-                *self._speculative_args(),
+                *([] if loop_args else self._speculative_args()),
             ]
             command = server_command
             if is_tegra():

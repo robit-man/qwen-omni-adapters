@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 import os
 import platform
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +19,10 @@ from qwen_omni_adapters.accelerator import (
     tegra_gpu_facts,
 )
 from qwen_omni_adapters.context import context_text
+from qwen_omni_adapters.idle_power import battery_facts as _battery_facts
 
 MAX_INTERFACES = 8
 MAX_GPUS = 16
-DEFAULT_BATTERY_STATE = Path("/run/egg-battery/status.json")
 
 
 def _read_text(path: Path, limit: int = 512) -> str:
@@ -150,41 +148,6 @@ def _connectivity_facts(
         ),
     }
 
-
-def _battery_facts(path: Path | None = None) -> dict[str, Any]:
-    """Read the bounded state published by the EGG battery system service."""
-
-    source = path or Path(os.environ.get("EGG_BATTERY_STATE", DEFAULT_BATTERY_STATE))
-    try:
-        raw = json.loads(source.read_text(encoding="utf-8")[:4096])
-    except (OSError, ValueError):
-        return {"available": False, "reason": "battery service state unavailable"}
-    if not isinstance(raw, dict) or raw.get("schema") != "robit.egg.battery.v1":
-        return {"available": False, "reason": "battery service state invalid"}
-    try:
-        age = max(0.0, time.time() - float(raw.get("updated_at") or 0))
-        stale_after = max(1.0, float(raw.get("stale_after_seconds") or 15))
-    except (TypeError, ValueError):
-        return {"available": False, "reason": "battery service timestamp invalid"}
-    if age > stale_after or raw.get("available") is not True:
-        return {
-            "available": False,
-            "reason": str(raw.get("error") or "battery reading stale")[:200],
-            "age_seconds": round(age, 1),
-        }
-    try:
-        percentage = max(0, min(100, int(raw.get("percentage"))))
-        voltage = round(float(raw.get("voltage_v")), 2)
-    except (TypeError, ValueError):
-        return {"available": False, "reason": "battery reading incomplete"}
-    return {
-        "available": True,
-        "percentage": percentage,
-        "voltage_v": voltage,
-        "charging": raw.get("charging") if isinstance(raw.get("charging"), bool) else None,
-        "age_seconds": round(age, 1),
-        "source": "EGG system battery service",
-    }
 
 
 def _gpu_facts() -> list[dict[str, Any]]:

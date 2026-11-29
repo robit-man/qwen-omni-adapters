@@ -796,3 +796,26 @@ not to its restartable child. `OMNI_PORTAL_PERSISTENT_TOKEN_FILE` retains the
 private access token across those child restarts; it must be an owner-only
 file under the private state directory. Default standalone startup keeps its
 existing owned-tunnel behavior.
+
+## Inkling recurrence and EGG battery management
+
+Set `OMNI_INKLING_NUM_LOOPS` in the native supervisor's environment to select
+one fixed pass count for prefill and decode. Leave it unset to use the GGUF's
+default. The daemon validates the actual GGUF's architecture, fixed or
+variable-loop rules, and the pinned backend's 512 cache slots. Explicit
+overrides turn off speculation for the native media worker. Apply a changed
+value by restarting the supervisor so the new worker allocates fresh caches.
+Jetson context calibration is keyed by the override and counts repeated
+full-attention layers in its memory slope.
+
+The background memory encoders read the EGG battery service's fresh
+`/run/egg-battery/status.json` state. `EGG_BATTERY_STATE` can select another
+file obeying the same schema. A three-minute exponential average smooths the
+charge reading. An average below 50% pauses optional model work, which
+resumes above 52%. Duty-cycle pacing increases toward the 70% charge target
+and allows full discretionary work at 72%. It measures time spent by each
+encoder and delays the next job accordingly. The episodic-memory snapshot
+reports the average, duty and cooldown. Stale data from a detected battery
+provider pauses optional model work until fresh readings return. Foreground
+voice, explicit memory search, and durable source capture retain their
+existing behavior.

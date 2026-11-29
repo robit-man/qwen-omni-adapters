@@ -28,6 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from qwen_omni_adapters.accelerator import is_tegra
 from qwen_omni_adapters.memory import MemoryGovernor, MemoryPolicy
+from qwen_omni_adapters.recurrence import command_loop_override
 
 GIB_IN_KIB = 1024 * 1024
 GIB_IN_BYTES = 1024**3
@@ -350,7 +351,7 @@ def _kv_gib_per_token(model: Path, command: list[str]) -> float:
     if architecture == "inkling2_loop":
         start = _gguf_scalar(reader, prefix + "loop.start")
         end = _gguf_scalar(reader, prefix + "loop.end")
-        passes = _gguf_scalar(reader, prefix + "loop.count")
+        passes = command_loop_override(command) or _gguf_scalar(reader, prefix + "loop.count")
         sliding = reader.fields[prefix + "attention.sliding_window_pattern"].contents()
         if len(sliding) != layers or not 0 <= start < end <= layers or passes < 1:
             raise ValueError("invalid Inkling loop cache metadata")
@@ -384,6 +385,7 @@ def _load_calibration(
     if (
         payload.get("components") != fingerprint
         or payload.get("cache_types") != cache_contract
+        or payload.get("loop_override") != command_loop_override(command)
     ):
         payload = {}
     # Migrate calibration written by the old fixed-reserve admission logic.
@@ -394,6 +396,7 @@ def _load_calibration(
     )
     payload["components"] = fingerprint
     payload["cache_types"] = cache_contract
+    payload["loop_override"] = command_loop_override(command)
     return payload
 
 

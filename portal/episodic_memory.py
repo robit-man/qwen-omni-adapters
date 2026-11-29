@@ -21,6 +21,7 @@ import httpx
 from qwen_omni_adapters.contract import ADAPTER_SCHEMA
 from qwen_omni_adapters.episodic_memory import MAX_EVENT_CHARS, EpisodicMemory
 from qwen_omni_adapters.http_stream import abort_response
+from qwen_omni_adapters.idle_power import IdlePowerBudget
 
 _PERCEPTION_TAG = re.compile(
     r"<(speech_transcript|audio_observation|visual_observation)>(.*?)</\1>",
@@ -175,12 +176,14 @@ class EpisodicMemoryService:
                  generate: Callable[[str, str, threading.Event], Mapping[str, Any] | None],
                  embed: Callable[[str], Sequence[float] | None], admit: Callable[[], bool],
                  token_counter: Callable[[str], int] | None = None, physical_tokens: int = 16384,
-                 legacy_archive: Path | None = None, start_worker: bool = True) -> None:
+                 legacy_archive: Path | None = None, start_worker: bool = True,
+                 power_budget: IdlePowerBudget | None = None) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.root.chmod(0o700)
         self.owner_session = owner_session
         self.generate, self.embed, self.admit = generate, embed, admit
+        self.power_budget = power_budget or IdlePowerBudget()
         self.cost = token_counter or (lambda value: len(value.encode("utf-8")))
         self.prompt_budget = max(2048, min(12000, int(physical_tokens) - 4096))
         self.legacy_archive = Path(legacy_archive) if legacy_archive else None
@@ -301,7 +304,8 @@ class EpisodicMemoryService:
                 return value.store.view(include_content=content) if not value.closed else {"available": False}
         return {"enabled": True, "session": view(own, True), "device": view(device, self._key(session_id) == "device-owner"),
                 "encoding_active": self._active_cancel is not None, "last_encoding_error": self._last_error,
-                "legacy_import_complete": self._legacy_complete}
+                "legacy_import_complete": self._legacy_complete,
+                "idle_power": self.power_budget.snapshot()}
 
     def activity(self, session_id: str) -> dict[str, Any]:
         current = self._scope(self._key(session_id), create=False)
@@ -512,6 +516,7 @@ class EpisodicMemoryService:
         if not pending:
             return False
         source = pending[0]
+        started_at = self.power_budget.clock()
         cancellation = threading.Event()
         with self._lock:
             self._active_cancel, self._active_key = cancellation, key
@@ -519,7 +524,7 @@ class EpisodicMemoryService:
             parts = list(self._segments(source["text"]))
             vectors = []
             for _, part, _ in parts:
-                if cancellation.is_set() or self._stop.is_set():
+                if cancellation.is_set() or self._stop.is_set() or self.power_budget.should_suspend():
                     raise InterruptedError
                 vector = self.embed(part)
                 if vector:
@@ -558,7 +563,7 @@ class EpisodicMemoryService:
                             packet["historical_context"].pop(0)
                         else:
                             raise ValueError("encoding packet exceeds the admitted context")
-                    if cancellation.is_set() or self._stop.is_set():
+                    if cancellation.is_set() or self._stop.is_set() or self.power_budget.should_suspend():
                         raise InterruptedError
                     encoded = self.generate(key, json.dumps(packet, ensure_ascii=False), cancellation)
                     if encoded is None:
@@ -613,6 +618,7 @@ class EpisodicMemoryService:
                     current.store.defer([source["event_id"]], "model_unavailable")
             return False
         finally:
+            self.power_budget.record_work(started_at)
             with self._lock:
                 if self._active_cancel is cancellation:
                     self._active_cancel, self._active_key = None, None
@@ -628,12 +634,12 @@ class EpisodicMemoryService:
             self._wake.clear()
             try:
                 self._import_legacy_step()
-                if not self.admit():
+                if not self.power_budget.can_start() or not self.admit():
                     continue
                 with self._lock:
                     scopes = list(self._scopes.items())
                 for key, current in scopes:
-                    if self._stop.is_set() or not self.admit():
+                    if self._stop.is_set() or not self.power_budget.can_start() or not self.admit():
                         break
                     self._encode_one(key, current)
             except Exception:
@@ -857,11 +863,12 @@ def create_memory_service(runtime: Any, state_root: Path, queue: Any, *, token_c
             return None
         return embedder(text)
 
+    power_budget = IdlePowerBudget()
     memory = EpisodicMemoryService(runtime.episodic_memory_root or state_root / "episodic-memory",
         owner_session=owner_session,
-        generate=AdapterMemoryEncoder(runtime.adapter_url, runtime.model, queue, should_cancel=foreground_busy),
+        generate=AdapterMemoryEncoder(runtime.adapter_url, runtime.model, queue, should_cancel=lambda: foreground_busy() or power_budget.should_suspend()),
         embed=embed, admit=admit, token_counter=token_counter,
-        physical_tokens=runtime.virtual_context_physical_tokens, legacy_archive=legacy_archive)
+        physical_tokens=runtime.virtual_context_physical_tokens, legacy_archive=legacy_archive, power_budget=power_budget)
     atexit.register(embedder.close)
     atexit.register(memory.close)
     return memory
