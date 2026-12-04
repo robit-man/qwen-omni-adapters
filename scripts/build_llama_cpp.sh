@@ -7,7 +7,7 @@ PINNED_COMMIT=458681e1d5d4a29a1463c4732e03226cf384b997
 DEFAULT_SOURCE_DIR=$REPO_ROOT/vendor/llama.cpp
 INKLING_PATCH_FILE=
 case "${OMNI_MODEL:-}" in
-  robit/inkling-2-mini-omni:*)
+  robit/inkling-2-mini-omni:*|robit/phosphor:iq3-xxs-preview)
     PINNED_COMMIT=f5e6915c28f10330885fcb9243a93ae98d3115ab
     DEFAULT_SOURCE_DIR=$REPO_ROOT/vendor/llama.cpp-inkling
     INKLING_PATCH_FILE=$REPO_ROOT/patches/llama.cpp-inkling-omni-b12651.patch

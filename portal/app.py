@@ -66,6 +66,7 @@ from qwen_omni_adapters.contract import OmniAdapterError, parse_adapter_request
 from qwen_omni_adapters.decision_plane import DecisionPlane, DecisionState, DecisionWaveResult
 from qwen_omni_adapters.http_stream import watch_for_disconnect
 from qwen_omni_adapters.memory import MemoryGovernor, MemoryPolicy
+from qwen_omni_adapters.phosphor_assets import PHOSPHOR_TAG
 from qwen_omni_adapters.virtual_memory import ContextOverflow, LlamaCppTokenCounter
 from qwen_omni_adapters.voice_locale import VoiceLocaleError, normalize_voice_locale
 from qwen_omni_adapters.voice_view import local_voice_view_key
@@ -3233,6 +3234,12 @@ def create_app(
 
     def apply_voice_profile(payload: dict[str, Any]) -> None:
         client_voice = _voice_override(payload.pop("portal_voice", None))
+        if runtime.model == PHOSPHOR_TAG:
+            payload.pop("speech", None)
+            locale = client_voice.get("locale")
+            if locale:
+                payload["speech"] = {"locale": locale}
+            return
         voice_profile = voice_profiles.current()
         speech = {
             key: copy.deepcopy(value)

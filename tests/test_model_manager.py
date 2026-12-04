@@ -33,6 +33,7 @@ def test_catalog_contains_compact_and_legacy_models_but_not_rejected_ornith() ->
         "robit/qwen3.8-27b-e03-obliterated-omni-audio-bridge:q4km",
         "robit/inkling-2-mini-omni:iq4-xs",
         "robit/inkling-2-mini-omni:iq3-xs",
+        "robit/phosphor:iq3-xxs-preview",
         "robit/ornith-1.5-omni:q4km",
         "robit/qwen3.8-27b-e03-obliterated-omni:q4km",
     ]
@@ -42,11 +43,13 @@ def test_catalog_contains_compact_and_legacy_models_but_not_rejected_ornith() ->
         16_384,
     ]
     assert [model.max_context_tokens for model in MANAGED_MODELS[2:4]] == [8_192, 8_192]
+    assert MANAGED_MODELS[4].max_context_tokens == 4096
     assert [model.language_disable_thinking for model in MANAGED_MODELS] == [
         True,
         False,
         False,
         False,
+        True,
         True,
         False,
     ]

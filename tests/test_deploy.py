@@ -34,8 +34,9 @@ def test_guided_deployer_lists_release_audio_bridges() -> None:
     assert "robit/qwen3.8-27b-e03-obliterated-omni-audio-bridge:q4km" in completed.stdout
     assert "inkling2-mini|robit/inkling-2-mini-omni:iq4-xs|16.69 GiB" in completed.stdout
     assert "inkling2-mini-iq3-xs|robit/inkling-2-mini-omni:iq3-xs|15.46 GiB" in completed.stdout
+    assert "phosphor|robit/phosphor:iq3-xxs-preview|17.24 GiB" in completed.stdout
     assert "ornith-1.5-obliterated" not in completed.stdout
-    assert len(completed.stdout.strip().splitlines()) == 4
+    assert len(completed.stdout.strip().splitlines()) == 5
 
 
 def test_noninteractive_dry_run_uses_one_bridge_tag_for_both_stages() -> None:
@@ -63,14 +64,17 @@ def test_noninteractive_dry_run_uses_one_bridge_tag_for_both_stages() -> None:
     assert "do not run generation smoke" in completed.stdout
 
 
-def test_inkling_candidate_dry_run_uses_one_model_tag() -> None:
+@pytest.mark.parametrize(("profile", "tag"), [
+    ("inkling2-mini", "robit/inkling-2-mini-omni:iq4-xs"),
+    ("phosphor", "robit/phosphor:iq3-xxs-preview"),
+])
+def test_inkling_candidate_dry_run_uses_one_model_tag(profile: str, tag: str) -> None:
     completed = _run(
-        "inkling2-mini", "--action", "deploy", "--no-update", "--no-harness",
+        profile, "--action", "deploy", "--no-update", "--no-harness",
         "--no-camera", "--no-auto-update", "--yes", "--dry-run",
     )
 
     assert completed.returncode == 0, completed.stderr
-    tag = "robit/inkling-2-mini-omni:iq4-xs"
     assert f"OMNI_MODEL={tag}" in completed.stdout
     assert f"OMNI_LANGUAGE_MODEL={tag}" in completed.stdout
 
@@ -380,8 +384,8 @@ def test_guided_deploy_prints_broker_proof_without_direct_daemon_control() -> No
 @pytest.mark.parametrize("current_model,keys,expected_tag", [
     ("", b"\x1b[B\r", "robit/qwen3.8-27b-e03-obliterated-omni-audio-bridge:q4km"),
     ("robit/qwen3.8-27b-e03-obliterated-omni-audio-bridge:q4km",
-     b"\x1b[B\x1b[B\x1b[B\x1b[B\r", "robit/qwen3.8-27b-e03-obliterated-omni-audio-bridge:q4km"),
-    ("", b"\x1b[A\r", "robit/inkling-2-mini-omni:iq3-xs"),
+     b"\x1b[B" * 5 + b"\r", "robit/qwen3.8-27b-e03-obliterated-omni-audio-bridge:q4km"),
+    ("", b"\x1b[A\r", "robit/phosphor:iq3-xxs-preview"),
     ("robit/inkling-2-mini-omni:iq4-xs", b"\r", "robit/inkling-2-mini-omni:iq4-xs"),
 ])
 def test_arrow_key_menu_selects_bridge(tmp_path: Path, current_model: str, keys: bytes, expected_tag: str) -> None:

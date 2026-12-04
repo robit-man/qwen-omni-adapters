@@ -32,6 +32,12 @@ from qwen_omni_adapters.ollama_sidecar import (
     prepare_ollama_sidecar,
     resolve_ollama_sidecar,
 )
+from qwen_omni_adapters.phosphor_assets import (
+    PHOSPHOR_TAG,
+    phosphor_cache,
+    phosphor_voice_layout,
+    prepare_phosphor,
+)
 from qwen_omni_adapters.recurrence import configured_loop_args
 from qwen_omni_adapters.voice_profiles import ensure_managed_voice_profile
 
@@ -82,7 +88,8 @@ def _language_disable_thinking_default(logical_model: str) -> bool:
 
 
 def _binary(root: Path, name: str, model: str = "") -> Path:
-    source = "llama.cpp-inkling" if model.startswith("robit/inkling-2-mini-omni:") else "llama.cpp"
+    inkling = model == PHOSPHOR_TAG or model.startswith("robit/inkling-2-mini-omni:")
+    source = "llama.cpp-inkling" if inkling else "llama.cpp"
     build = root / "vendor" / source / "build" / "bin"
     candidates = [
         build / name,
@@ -190,7 +197,9 @@ class DaemonConfig:
         # Compact bridges use a bounded resident working set. Long history is
         # paged through virtual memory instead of eagerly consuming Tegra's
         # unified pool with a nominal native-length KV allocation.
-        if tegra and model.split(":", 1)[0] == "robit/inkling-2-mini-omni":
+        if model == PHOSPHOR_TAG:
+            default_context = "4096"
+        elif tegra and model.split(":", 1)[0] == "robit/inkling-2-mini-omni":
             default_context = "8192"
         elif tegra and model == "robit/ornith-1.5-omni-audio-bridge:q4km":
             default_context = "65536"
@@ -405,7 +414,10 @@ class OmniDaemon:
                 flush=True,
             )
             self.cloudflare_enabled = False
-        for binary_name in ("llama-server", "llama-tts"):
+        preview = self.config.model == PHOSPHOR_TAG
+        if preview and not is_tegra():
+            raise DaemonError("the managed Phosphor preview requires the tested Orin CUDA runtime")
+        for binary_name in (("llama-server",) if preview else ("llama-server", "llama-tts")):
             binary = _binary(self.config.repo_root, binary_name, self.config.model)
             if not binary.is_file():
                 raise DaemonError(
@@ -416,6 +428,8 @@ class OmniDaemon:
             self.config.adapter_port,
             self.config.portal_port,
         ]
+        if preview:
+            ports.append(18212)
         if self.config.decision_plane_enabled and self._laya_python().is_file():
             ports.append(self.config.decision_port)
         if self.config.enable_pointing:
@@ -534,6 +548,8 @@ class OmniDaemon:
                 detail=f"language stage on the {self.config.language_api} backend",
             )
         self._write_status(state="materializing", sidecar_digest=resolved["layer"]["digest"])
+        if resolved.get("speech_backend") == "sophon":
+            return
         required = [
             self.cache_dir / "tts-model.gguf",
             self.cache_dir / "tts-projector.gguf",
@@ -900,6 +916,8 @@ class OmniDaemon:
         )
 
     def _start_tts(self, common: dict[str, str]) -> Child:
+        if self.config.model == PHOSPHOR_TAG:
+            return self._start_sophon(common)
         inkling_tegra = is_tegra() and self.config.model.startswith("robit/inkling-2-mini-omni:")
         tts_env = {
             **common,
@@ -924,6 +942,32 @@ class OmniDaemon:
         )
         self._wait_http(tts, f"http://127.0.0.1:{self.config.tts_port}/healthz", 60)
         return tts
+
+    def _start_sophon(self, common: dict[str, str]) -> Child:
+        blob = Path(self._resolved_sidecar()["bundle"])
+        speech, entry = prepare_phosphor(blob, phosphor_cache(self.config.runtime_root))
+        speech = phosphor_voice_layout(speech)
+        python = os.environ.get("OMNI_PHOSPHOR_PYTHON", sys.executable)
+        worker_env = {**common, "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "1"}
+        if library_path := os.environ.get("OMNI_PHOSPHOR_PYTHONPATH"):
+            worker_env["PYTHONPATH"] = library_path
+        worker = self._spawn(
+            "sophon-worker",
+            [python, str(self.config.repo_root / "runtime" / "sophon_worker.py"), "--entry",
+             str(entry), "--model-dir", str(speech), "--port", "18212"],
+            worker_env,
+        )
+        self._wait_http(worker, "http://127.0.0.1:18212/health", 120)
+        self._verify_direct_gpu(worker.process.pid, "Sophon speech")
+        bridge = self._spawn(
+            "tts",
+            [sys.executable, str(self.config.repo_root / "runtime" / "sophon_bridge.py"),
+             "--worker-port", "18212", "--port", str(self.config.tts_port)],
+            common,
+        )
+        bridge.resident_pid = worker.process.pid
+        self._wait_http(bridge, f"http://127.0.0.1:{self.config.tts_port}/healthz", 30)
+        return bridge
 
     def _verify_on_demand_stack(
         self, comprehension: Child | None, tts: Child
@@ -973,6 +1017,8 @@ class OmniDaemon:
         sidecar = self._resolved_sidecar()
         bridge_profile = sidecar.get("profile") == "trained-audio-bridge"
         split_projector = sidecar.get("split_projector", False)
+        preview = sidecar.get("speech_backend") == "sophon"
+        native_inkling = split_projector or preview
         common["PYTHONUNBUFFERED"] = "1"
         decision_ready = self._start_decision_plane(common)
         common["OMNI_DECISION_PLANE_ENABLED"] = "1" if decision_ready else "0"
@@ -1047,7 +1093,7 @@ class OmniDaemon:
                 # is not reliable below 1024 dynamic image tokens. Browser
                 # coordinates are a first-class action input, so do not accept
                 # the smaller model-default image budget here.
-                *([] if split_projector else ["--image-min-tokens", "1024"]),
+                *([] if native_inkling else ["--image-min-tokens", "1024"]),
                 "-ngl",
                 "all" if loop_args else "99",
                 *loop_args,
@@ -1062,14 +1108,15 @@ class OmniDaemon:
                     else str(self.config.comprehension_parallel_slots)
                 ),
                 "--cache-type-k",
-                self.config.comprehension_cache_type_k,
+                "q8_0" if preview else self.config.comprehension_cache_type_k,
                 "--cache-type-v",
-                self.config.comprehension_cache_type_v,
+                "q8_0" if preview else self.config.comprehension_cache_type_v,
                 *(
-                    ["--batch-size", "128", "--ubatch-size", "128", "--cache-ram", "0", "--no-cache-idle-slots"]
-                    if split_projector else []
+                    ["--batch-size", "32" if preview else "128", "--ubatch-size",
+                     "32" if preview else "128", "--cache-ram", "0", "--no-cache-idle-slots"]
+                    if native_inkling else []
                 ),
-                *([] if loop_args else self._speculative_args()),
+                *(["--spec-type", "none"] if preview else ([] if loop_args else self._speculative_args())),
             ]
             command = server_command
             if is_tegra():
@@ -1091,10 +1138,11 @@ class OmniDaemon:
                     "--",
                     *server_command,
                 ]
+            comprehension_env = {**common, "GGML_CUDA_DISABLE_GRAPHS": "1"} if preview else common
             comprehension = self._spawn(
                 "comprehension",
                 command,
-                common,
+                comprehension_env,
             )
             self._wait_http(
                 comprehension,
@@ -1139,7 +1187,7 @@ class OmniDaemon:
             "OMNI_COMPREHENSION_CONTEXT_TOKENS": str(self.config.context_tokens),
             "OMNI_COMPREHENSION_CONTEXT_FILE": (str(self.context_file) if is_tegra() else ""),
             "OMNI_COMPREHENSION_DISABLE_THINKING": "1" if bridge_profile else "0",
-            "OMNI_INKLING_NATIVE_REASONING": "1" if split_projector and self.config.enable_comprehension else "0",
+            "OMNI_INKLING_NATIVE_REASONING": "1" if native_inkling and self.config.enable_comprehension else "0",
             "OMNI_COMPREHENSION_REPEAT_PENALTY": "1.1" if bridge_profile and not split_projector else "1.0",
             "OMNI_LANGUAGE_API": language_api,
             "OMNI_LANGUAGE_URL": language_url,
@@ -1153,7 +1201,7 @@ class OmniDaemon:
                 "1" if bridge_profile and self.config.enable_comprehension else "0",
             ),
             "OMNI_TTS_URL": f"http://127.0.0.1:{self.config.tts_port}/synthesize",
-            "OMNI_TTS_STREAM_FRAMES": str(self.config.tts_stream_frames),
+            "OMNI_TTS_STREAM_FRAMES": "2" if preview else str(self.config.tts_stream_frames),
             "OMNI_ADAPTER_HOST": "127.0.0.1",
             "OMNI_ADAPTER_PORT": str(self.config.adapter_port),
         }
@@ -1260,11 +1308,14 @@ class OmniDaemon:
                     [
                         "--audio",
                         str(self.config.repo_root / "portal" / "voices" / "default_voice.wav"),
-                        "--voice-clone",
+                        *([] if preview else ["--voice-clone"]),
                     ]
                 )
             self._command(smoke, timeout=1200)
-            resident_stack = self._verify_on_demand_stack(comprehension, tts)
+            if preview:
+                resident_stack = {"tts_pid": tts.resident_pid, "tts_residency": "sophon"}
+            else:
+                resident_stack = self._verify_on_demand_stack(comprehension, tts)
         else:
             resident_stack = None
         self._write_status(

@@ -65,6 +65,7 @@ Profiles:
   qwen38               Qwen3.8 27B E03 Obliterated audio bridge (about 18.33 GiB)
   inkling2-mini        Inkling 2 Mini IQ4_XS Omni preview (about 16.69 GiB)
   inkling2-mini-iq3-xs Inkling 2 Mini IQ3_XS Omni preview (about 15.46 GiB)
+  phosphor             Phosphor IQ3_XXS Orin preview (about 17.24 GiB)
 
 Options:
   --profile NAME       Select a profile without opening the model menu
@@ -89,6 +90,7 @@ ornith15|robit/ornith-1.5-omni-audio-bridge:q4km|8.15 GiB|Standard Ornith 1.5 9B
 qwen38|robit/qwen3.8-27b-e03-obliterated-omni-audio-bridge:q4km|18.33 GiB|Qwen3.8 27B E03 Obliterated; higher memory requirement
 inkling2-mini|robit/inkling-2-mini-omni:iq4-xs|16.69 GiB|Inkling 2 Mini IQ4_XS Omni preview
 inkling2-mini-iq3-xs|robit/inkling-2-mini-omni:iq3-xs|15.46 GiB|Inkling 2 Mini IQ3_XS Omni preview
+phosphor|robit/phosphor:iq3-xxs-preview|17.24 GiB|Phosphor IQ3_XXS Orin preview
 EOF
 }
 
@@ -240,8 +242,13 @@ resolve_profile() {
       PROFILE_TITLE='Inkling 2 Mini IQ3_XS Omni'
       PROFILE_SIZE='15.46 GiB'
       ;;
+    phosphor)
+      OMNI_MODEL=robit/phosphor:iq3-xxs-preview
+      PROFILE_TITLE='Phosphor IQ3_XXS Orin preview'
+      PROFILE_SIZE='17.24 GiB'
+      ;;
     *)
-      die "unknown profile '$PROFILE' (expected ornith15, qwen38, inkling2-mini, or inkling2-mini-iq3-xs)"
+      die "unknown profile '$PROFILE' (see --list-models)"
       ;;
   esac
 
@@ -589,7 +596,11 @@ install_environment() {
   # the GGUF-derived KV slope, and the shared operational reserve, so this is
   # not an unconditional 64K allocation. Keep f16 everywhere else until the
   # exact model/platform pair has equivalent live evidence.
-  if [[ $OMNI_MODEL == robit/inkling-2-mini-omni:* ]]; then
+  if [[ $PROFILE == phosphor ]]; then
+    cache_type=q8_0
+    context_tokens=4096
+    pointing=0
+  elif [[ $OMNI_MODEL == robit/inkling-2-mini-omni:* ]]; then
     cache_type=q8_0
     context_tokens=8192
     pointing=0
@@ -1340,7 +1351,7 @@ deploy_service() {
 
 while (($#)); do
   case $1 in
-    ornith15|ornith15-audio-bridge|ornith15-bridge|qwen38|qwen38-audio-bridge|qwen38-bridge|inkling2-mini|inkling2-mini-iq3-xs)
+    ornith15|ornith15-audio-bridge|ornith15-bridge|qwen38|qwen38-audio-bridge|qwen38-bridge|inkling2-mini|inkling2-mini-iq3-xs|phosphor)
       [[ -z $PROFILE ]] || die 'select only one profile'
       PROFILE=$1
       ;;

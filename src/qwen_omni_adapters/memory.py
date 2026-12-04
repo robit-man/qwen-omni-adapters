@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .accelerator import is_tegra
+from .phosphor_assets import PHOSPHOR_TAG
 
 GIB_IN_KIB = 1024 * 1024
 
@@ -117,9 +118,13 @@ class MemoryPolicy:
 
     @classmethod
     def from_environment(cls) -> MemoryPolicy:
-        enabled = _env_bool("OMNI_MEMORY_GOVERNOR", is_tegra())
-        soft = max(0.0, _env_float("OMNI_MEMORY_SOFT_FLOOR_GIB", 3.0))
-        hard = max(0.0, _env_float("OMNI_MEMORY_HARD_FLOOR_GIB", 2.0))
+        tegra = is_tegra()
+        phosphor = tegra and os.environ.get("OMNI_MODEL") == PHOSPHOR_TAG
+        enabled = _env_bool("OMNI_MEMORY_GOVERNOR", tegra)
+        # Three co-resident voice turns passed on this compact Orin profile.
+        # Keep a one-GiB emergency floor while accounting for speech residency.
+        soft = max(0.0, _env_float("OMNI_MEMORY_SOFT_FLOOR_GIB", 1.75 if phosphor else 3.0))
+        hard = max(0.0, _env_float("OMNI_MEMORY_HARD_FLOOR_GIB", 1.0 if phosphor else 2.0))
         if hard > soft:
             hard = soft
         return cls(
@@ -127,7 +132,7 @@ class MemoryPolicy:
             soft_floor_gib=soft,
             hard_floor_gib=hard,
             operation_reserve_gib=max(
-                0.0, _env_float("OMNI_MEMORY_OPERATION_RESERVE_GIB", 1.0)
+                0.0, _env_float("OMNI_MEMORY_OPERATION_RESERVE_GIB", 0.75 if phosphor else 1.0)
             ),
             poll_interval_s=max(
                 0.02, _env_float("OMNI_MEMORY_POLL_INTERVAL_S", 0.1)

@@ -61,6 +61,7 @@ from qwen_omni_adapters.contract import (
 )
 from qwen_omni_adapters.decision_plane import DecisionPlane, DecisionState
 from qwen_omni_adapters.http_stream import abort_on_disconnect, post_until_disconnect
+from qwen_omni_adapters.phosphor_assets import PHOSPHOR_TAG
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class Config:
     # Only the repository-owned local llama.cpp worker supports these exact
     # rendering/tokenization endpoints. Other OpenAI providers stay unchanged.
     language_llama_context_probe: bool = False
+    fit_optional_tool_contracts: bool = False
     # Trained audio bridges are optimized against the target trunk's native
     # no-thinking prefill. Stock Qwen3-Omni is not: its explicit false branch
     # is known to degenerate, so this stays opt-in per deployment profile.
@@ -96,6 +98,7 @@ class Config:
     fast_voice_asr_model: str = ""
     fast_voice_asr_python: str = sys.executable
     compact_native_voice: bool = False
+    compact_voice_timeout_s: float = 8.5
     inkling_thinking_token: int | None = None
     comprehension_repeat_penalty: float = 1.0
     detailed_media_analysis: bool = False
@@ -141,7 +144,10 @@ class Config:
                 os.environ.get("OMNI_COMPREHENSION_MAX_OUTPUT_TOKENS", "2048")
             ),
             language_max_output_tokens=int(
-                os.environ.get("OMNI_LANGUAGE_MAX_OUTPUT_TOKENS", "4096")
+                os.environ.get(
+                    "OMNI_LANGUAGE_MAX_OUTPUT_TOKENS",
+                    "1024" if os.environ.get("OMNI_MODEL") == PHOSPHOR_TAG else "4096",
+                )
             ),
             spoken_language_max_output_tokens=int(
                 os.environ.get("OMNI_SPOKEN_LANGUAGE_MAX_OUTPUT_TOKENS", "512")
@@ -152,6 +158,7 @@ class Config:
             language_llama_context_probe=(
                 os.environ.get("OMNI_LANGUAGE_LLAMA_CONTEXT_PROBE", "0") == "1"
             ),
+            fit_optional_tool_contracts=os.environ.get("OMNI_MODEL") == PHOSPHOR_TAG,
             comprehension_disable_thinking=(
                 os.environ.get("OMNI_COMPREHENSION_DISABLE_THINKING", "0") == "1"
             ),
@@ -159,6 +166,7 @@ class Config:
             fast_voice_asr_model=os.environ.get("OMNI_FAST_VOICE_ASR_MODEL", ""),
             fast_voice_asr_python=os.environ.get("OMNI_FAST_VOICE_ASR_PYTHON", sys.executable),
             compact_native_voice=os.environ.get("OMNI_INKLING_COMPACT_VOICE", "0") == "1",
+            compact_voice_timeout_s=12.0 if os.environ.get("OMNI_MODEL") == PHOSPHOR_TAG else 8.5,
             comprehension_repeat_penalty=float(
                 os.environ.get("OMNI_COMPREHENSION_REPEAT_PENALTY", "1.0")
             ),
@@ -1322,7 +1330,7 @@ def _context_overflow(response: httpx.Response) -> bool:
 
 
 def _shed_language_context(
-    payload: dict[str, Any], *, preserve_current: bool = False,
+    payload: dict[str, Any], *, preserve_current: bool = False, fit_optional_tools: bool = False,
 ) -> bool:
     """Drop the oldest exchange so an over-long prompt can be retried.
 
@@ -1382,7 +1390,8 @@ def _shed_language_context(
             if end > index + 1 and newest_result >= end:
                 del messages[index:end]
                 return True
-        return False
+        if not fit_optional_tools or payload.get("tool_choice") not in (None, "auto", "none"):
+            return False
 
     # Tool schemas are rendered into the prompt and can outweigh everything
     # else: two dozen of them run to roughly three thousand tokens, so a
@@ -1440,12 +1449,19 @@ def _shed_language_context(
                     name = str(function.get("name") or "")
             named_tools.append((index, name))
         expendable = [item for item in named_tools if item[1] not in protected]
-        if not expendable and any(name != "tool_search" for _, name in named_tools):
+        if preserve_current:
+            expendable = [item for item in expendable if item[1] != "tool_search"]
+            if not expendable:
+                return False
+        elif not expendable and any(name != "tool_search" for _, name in named_tools):
             expendable = [item for item in named_tools if item[1] == "tool_search"]
         drop_index, name = (expendable or named_tools)[-1]
         tools.pop(drop_index)
         LOGGER.debug("dropped tool %s to fit the context window", name or "?")
         return True
+
+    if preserve_current:
+        return False
 
     # Completed tool-call arguments can repeat a very large command or query.
     # Once its role=tool result exists, the model needs the call identity and
@@ -1632,9 +1648,14 @@ def _fit_llama_language_context(
     # for that boundary in addition to the whole requested generation budget.
     budget = _active_context_tokens(config) - reply - 32
     while budget > 0:
-        if _rendered_llama_prompt_tokens(client, origin, payload) <= budget:
+        rendered = _rendered_llama_prompt_tokens(client, origin, payload)
+        if rendered <= budget:
             return
-        if not _shed_language_context(payload, preserve_current=True):
+        if not _shed_language_context(
+            payload, preserve_current=True, fit_optional_tools=bool(config and config.fit_optional_tool_contracts),
+        ):
+            LOGGER.warning("local language prompt exceeds budget: rendered=%d budget=%d tool_contracts=%d",
+                           rendered, budget, len(payload.get("tools") or []))
             break
     raise AdapterStageError(
         "current language request, newest evidence, and tool contracts cannot fit "
@@ -2735,7 +2756,6 @@ _ENGAGED_VOICE_ATTRIBUTION = (
 
 _COMPACT_VOICE_MAX_PROMPT = 500
 _COMPACT_VOICE_MAX_COMPLETION = 80
-_COMPACT_VOICE_TIMEOUT_S = 8.5
 
 
 def _visual_context_note(value: str) -> str:
@@ -2826,7 +2846,7 @@ def _plan_fast_voice_reply(
                 prompt_tokens = _rendered_llama_prompt_tokens(client, origin, payload)
             if prompt_tokens > _COMPACT_VOICE_MAX_PROMPT:
                 return transcript_only
-        timeout = min(config.timeout_s, _COMPACT_VOICE_TIMEOUT_S if native else 7)
+        timeout = min(config.timeout_s, config.compact_voice_timeout_s if native else 7)
         response = client.post(language_request_url(config), json=payload, timeout=timeout)
         result = _language_result(_json_response(response, "fast spoken reply"), "openai")
         message = result.get("message")

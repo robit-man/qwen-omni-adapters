@@ -15,6 +15,8 @@ from typing import Any
 import httpx
 
 from qwen_omni_adapters.model_catalog import MANAGED_MODELS, MODEL_BY_TAG
+from qwen_omni_adapters.ollama_sidecar import prepare_ollama_sidecar
+from qwen_omni_adapters.phosphor_assets import PHOSPHOR_TAG
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 PERCENT = re.compile(r"(?<!\d)(\d{1,3})\s*%")
@@ -231,12 +233,22 @@ class IndicatorModelManager:
             returncode = process.wait()
             if returncode != 0:
                 raise ModelActionError(tail or f"ollama pull exited {returncode}")
+            if tag == PHOSPHOR_TAG:
+                self._set_operation(
+                    tag, state="running", action="download", progress=None,
+                    detail="Verifying and unpacking Phosphor speech weights",
+                )
+                prepare_ollama_sidecar(
+                    model=tag, output_dir=self.repo_root / "runtime-data" / "components",
+                )
             self._finish_operation(tag, ok=True, detail="Download complete")
 
         return self._background(tag, "download", pull)
 
     def load(self, tag: str) -> tuple[bool, str]:
         self._require_tag(tag)
+        if tag == PHOSPHOR_TAG:
+            return self.activate(tag)
         with self._lock:
             if tag == self.active_model:
                 return False, "Active model is already loaded by the daemon"
@@ -321,9 +333,10 @@ class IndicatorModelManager:
         installed, _loaded = self._inventory()
         if tag not in installed:
             return False, "Download the model before activating it"
-        if model.tag.startswith("robit/inkling-2-mini-omni:"):
+        if model.tag == PHOSPHOR_TAG or model.tag.startswith("robit/inkling-2-mini-omni:"):
             binary_dir = self.repo_root / "vendor/llama.cpp-inkling/build/bin"
-            binaries = [binary_dir / name for name in ("llama-server", "llama-tts")]
+            names = ("llama-server",) if model.tag == PHOSPHOR_TAG else ("llama-server", "llama-tts")
+            binaries = [binary_dir / name for name in names]
             if not all(path.is_file() and os.access(path, os.X_OK) for path in binaries):
                 return False, f"Install the Inkling runtime with ./deploy.sh {model.key} before activating it"
         values = {

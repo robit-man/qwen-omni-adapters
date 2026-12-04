@@ -104,6 +104,22 @@ def test_exact_local_fitting_fails_without_corrupting_newest_evidence_or_contrac
     assert payload == original
 
 
+@pytest.mark.parametrize("tool_choice", ["auto", "required"])
+def test_phosphor_exact_fitting_keeps_discovery_and_current_tool_results(tool_choice) -> None:
+    messages = [
+        {"role": "system", "content": "Keep the live turn grounded."},
+        {"role": "user", "content": "New spoken request"},
+        {"role": "assistant", "tool_calls": [{"id": "latest", "function": {"name": "used"}}]},
+        {"role": "tool", "tool_call_id": "latest", "content": "Current verified result"},
+    ]
+    tools = [{"function": {"name": name}} for name in ("oversized", "tool_search", "used")]
+    payload = {"messages": deepcopy(messages), "tools": deepcopy(tools), "tool_choice": tool_choice}
+    assert _shed_language_context(payload, preserve_current=True, fit_optional_tools=True) is (tool_choice == "auto")
+    assert payload["messages"] == messages
+    assert payload["tools"] == (tools[1:] if tool_choice == "auto" else tools)
+    assert not _shed_language_context(payload, preserve_current=True, fit_optional_tools=True)
+
+
 @pytest.mark.parametrize("api,url,enabled", [
     ("openai", "https://provider.example/v1/chat/completions", False),
     ("ollama", "http://127.0.0.1:11434", False),

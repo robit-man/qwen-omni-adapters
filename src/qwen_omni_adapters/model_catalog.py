@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from qwen_omni_adapters.phosphor_assets import PHOSPHOR_TAG
+
 
 @dataclass(frozen=True)
 class ManagedModel:
@@ -62,6 +64,15 @@ MANAGED_MODELS: tuple[ManagedModel, ...] = (
         generation="preview",
         max_context_tokens=8_192,
         language_disable_thinking=False,
+    ),
+    ManagedModel(
+        key="phosphor",
+        label="Phosphor IQ3_XXS (Orin preview)",
+        tag=PHOSPHOR_TAG,
+        size_gib=17.24,
+        generation="preview",
+        max_context_tokens=4096,
+        language_disable_thinking=True,
     ),
     ManagedModel(
         key="ornith15_full",

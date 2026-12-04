@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from qwen_omni_adapters.ollama_sidecar import (
     prepare_ollama_sidecar,
     resolve_ollama_sidecar,
 )
+from qwen_omni_adapters.phosphor_assets import PHOSPHOR_TAG
 from qwen_omni_adapters.single_gguf import (
     SingleGGUFError,
     inspect_monolithic_gguf,
@@ -47,7 +49,7 @@ def _run(command: list[str], timeout: int = 30) -> tuple[bool, str]:
 
 
 def _doctor(args: argparse.Namespace) -> int:
-    from qwen_omni_adapters.daemon import _binary
+    from qwen_omni_adapters.daemon import _binary, _load_env_file
 
     system = platform.system()
     tegra = is_tegra()
@@ -75,9 +77,10 @@ def _doctor(args: argparse.Namespace) -> int:
         },
     }
     repo_root = Path(__file__).resolve().parents[2]
+    preview = args.model == PHOSPHOR_TAG
     binaries = {
         name: _binary(repo_root, name, args.model)
-        for name in ("llama-server", "llama-tts")
+        for name in (("llama-server",) if preview else ("llama-server", "llama-tts"))
     }
     checks["llama_cpp"] = {
         name: {"path": str(path), "executable": path.is_file() and path.stat().st_mode & 0o111 != 0}
@@ -92,6 +95,16 @@ def _doctor(args: argparse.Namespace) -> int:
         checks["gpu_broker"] = {
             "state": broker.state, "available": broker.state == "available", "detail": broker.detail,
         }
+    speech_ready = True
+    if preview:
+        _load_env_file(repo_root)
+        speech_python = os.environ.get("OMNI_PHOSPHOR_PYTHON", sys.executable)
+        speech_ready = tegra and bool(shutil.which(speech_python))
+        checks["phosphor"] = {
+            "orin_host": tegra,
+            "speech_python": speech_python,
+            "speech_python_available": speech_ready,
+        }
 
     missing_commands = [name for name, path in checks["commands"].items() if not path]
     missing_binaries = [
@@ -101,7 +114,9 @@ def _doctor(args: argparse.Namespace) -> int:
         name for name, value in checks.get("models", {}).items() if not value["installed"]
     ]
     broker_failed = args.deployment and broker.state == "unavailable"
-    checks["ok"] = not (missing_commands or missing_binaries or missing_models or broker_failed)
+    checks["ok"] = speech_ready and not (
+        missing_commands or missing_binaries or missing_models or broker_failed
+    )
     checks["remediation"] = {
         "missing_commands": missing_commands,
         "missing_llama_cpp_binaries": missing_binaries,

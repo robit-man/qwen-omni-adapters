@@ -3,11 +3,22 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 
+from qwen_omni_adapters.phosphor_assets import (
+    PHOSPHOR_LAYER_TYPE,
+    PHOSPHOR_TAG,
+    PROJECTOR_SHA256,
+    WEIGHT_SHA256,
+    phosphor_cache,
+    prepare_phosphor,
+    preview_descriptor,
+    verify_phosphor_layer,
+)
 from qwen_omni_adapters.single_gguf import (
     COMPREHENSION_PROJECTOR_COMPONENT,
     LIGHTWEIGHT_AUDIO_BRIDGE_SCHEMA,
@@ -267,6 +278,8 @@ def resolve_ollama_sidecar(
     root = resolve_models_dir(models_dir)
     path = manifest_path(model, root)
     manifest = _read_manifest(path)
+    if model == PHOSPHOR_TAG:
+        return _resolve_phosphor(manifest, path, root)
     layers = [
         layer for layer in manifest["layers"] if layer.get("mediaType") == OMNI_LAYER_MEDIA_TYPE
     ]
@@ -315,6 +328,33 @@ def resolve_ollama_sidecar(
         "profile": profile,
         "split_projector": split_projector,
         "standard_layers": standard_layers,
+    }
+
+
+def _resolve_phosphor(manifest: dict, path: Path, root: Path) -> dict:
+    layers = [layer for layer in manifest["layers"] if layer.get("mediaType") == PHOSPHOR_LAYER_TYPE]
+    digest = layers[0].get("digest", "") if len(layers) == 1 else ""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise OllamaSidecarError("missing or invalid Sophon speech layer")
+    blob = root / "blobs" / digest.replace(":", "-", 1)
+    if not blob.is_file() or blob.stat().st_size != layers[0].get("size"):
+        raise OllamaSidecarError("Sophon speech blob is missing or has the wrong size")
+    verify_phosphor_layer(blob)
+    layers_by_name = _resolve_standard_layers(manifest, root)
+    for name, expected in (("language_model", WEIGHT_SHA256), ("projector", PROJECTOR_SHA256)):
+        layer = layers_by_name.get(name)
+        if not layer or not layer["available"] or layer["layer"]["digest"] != f"sha256:{expected}":
+            raise OllamaSidecarError(f"unexpected {name} in Phosphor preview")
+    return {
+        "model": PHOSPHOR_TAG,
+        "manifest": str(path),
+        "layer": layers[0],
+        "bundle": str(blob),
+        "inspection": {"valid": True, "manifest": json.loads(preview_descriptor())},
+        "profile": "trained-audio-bridge",
+        "split_projector": False,
+        "speech_backend": "sophon",
+        "standard_layers": layers_by_name,
     }
 
 
@@ -413,6 +453,19 @@ def prepare_ollama_sidecar(
 ) -> dict[str, Any]:
     """Materialize disposable runtime views directly from an installed Ollama tag."""
     resolved = resolve_ollama_sidecar(model=model, models_dir=models_dir)
+    if resolved.get("speech_backend") == "sophon":
+        if views is not None:
+            raise OllamaSidecarError("Sophon installs its pinned speech assets as one unit")
+        destination = output_dir.expanduser().resolve()
+        speech, worker = prepare_phosphor(Path(resolved["bundle"]), phosphor_cache(destination.parent))
+        return {
+            **resolved,
+            "output_dir": str(destination),
+            "speech_dir": str(speech),
+            "speech_worker": str(worker),
+            "views": {},
+            "disposable_cache": False,
+        }
     default_views = (
         ("tts_model", "tts_projector")
         if resolved["profile"] == "trained-audio-bridge"
