@@ -3459,6 +3459,24 @@ def test_normal_tool_followup_projects_native_observation_before_model_continuat
     assert len(raw["state"]["nodes"]) == 2
 
 
+def test_phosphor_forced_discovery_round_offers_only_resolved_tools() -> None:
+    from portal.app import _tool_followup
+    from qwen_omni_adapters.phosphor_assets import PHOSPHOR_TAG
+
+    discovered = {"available_tools": ["get_system_snapshot"]}
+    harness = SimpleNamespace(execute=lambda _session, _name, _arguments: discovered)
+    payload = {"model": PHOSPHOR_TAG, "messages": [{"role": "user", "content": "Check runtime health."}],
+               "tools": SAFE_TOOLS}
+    response = {"message": {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1",
+        "function": {"name": "tool_search", "arguments": {"family": "runtime"}}}]}}
+
+    followup, _, progress = _tool_followup(payload, response, harness, "session-1")
+
+    assert progress and followup["tool_choice"] == "required"
+    assert [tool["function"]["name"] for tool in followup["tools"]] == ["get_system_snapshot"]
+    assert json.loads(followup["messages"][-1]["content"]) == discovered
+
+
 @pytest.mark.parametrize("binding", ["action", "candidate", "predicate", "workflow"])
 def test_crowded_ui_projection_prioritizes_visible_executor_bound_target(binding) -> None:
     # Match the live Save failure: 347 hidden nodes, 31 ordinary visible nodes,

@@ -2128,7 +2128,12 @@ def _tool_followup(
     if not candidates and not discovery_called:
         candidates = current
     concrete = list(dict.fromkeys(candidates))[:4]
-    followup_names = list(dict.fromkeys([*concrete, *sorted(retained_gateways)]))
+    discovery_selection = bool(discovered and not active and concrete)
+    followup_names = (
+        concrete
+        if payload.get("model") == PHOSPHOR_TAG and discovery_selection
+        else list(dict.fromkeys([*concrete, *sorted(retained_gateways)]))
+    )
     next_tools = planner_tool_schemas(tool_schemas(followup_names))
     # A discovery result creates an isolated action window.  Omitting the
     # discovery gateway for exactly this required-selection round prevents a
@@ -2137,7 +2142,7 @@ def _tool_followup(
     followup["tools"] = copy.deepcopy(
         next_tools if discovered and not active else [*DISCOVERY_TOOLS, *next_tools]
     )
-    if discovered and not active and concrete:
+    if discovery_selection:
         # Discovery is an address-resolution step, not task evidence. The
         # model already decided that an absent capability was necessary and
         # tool_search just exposed its bounded schemas. Require one concrete
