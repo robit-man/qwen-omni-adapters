@@ -40,6 +40,18 @@ from remaining work, and wait for an explicit next objective. For long-running
 agent tasks, prefer observation and recovery through the deployed controller over
 editing the controller during every difficult trajectory.
 
+## Benchmark and deployment claims
+
+- Qualify a live voice latency target through the actual deployed microphone,
+  turn handling, model, selected voice, and speaker. Record the clock's start
+  and end events, hardware, and runtime configuration.
+- Label component, synthetic-input, and standalone timings by their measured
+  path on first mention. Report them as diagnostic evidence and qualify live
+  latency on the deployed path.
+- Report estimates as estimates and keep misses, timeouts, and excluded trials
+  visible. Verify the requested end-to-end result before telling the user that
+  a latency target was reached.
+
 ## Architectural invariants
 
 - Preserve the installed Inkling Omni package as the live voice pipeline. Use
