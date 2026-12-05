@@ -194,6 +194,18 @@ def test_browser_network_error_page_is_failed_visual_evidence() -> None:
     assert _navigation_error_metadata("https://example.test/", "Loaded") == {}
 
 
+@pytest.mark.parametrize("status", [200, 304, 0, None])
+def test_successful_and_unknown_http_statuses_are_not_navigation_errors(status) -> None:
+    assert _navigation_error_metadata("https://example.test/", "Loaded", status) == {}
+
+
+def test_rendered_http_404_is_failed_browser_navigation() -> None:
+    result = _navigation_error_metadata("https://example.test/missing", "Test page", 404)
+    assert result["error"] == "browser_navigation_error"
+    assert result["http_status"] == 404
+    assert result["failure_scope"] == "target_state"
+
+
 def test_browser_upload_is_root_scoped_and_uses_cdp(tmp_path: Path) -> None:
     upload_root = tmp_path / "uploads"
     upload_root.mkdir()

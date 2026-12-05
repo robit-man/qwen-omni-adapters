@@ -583,9 +583,9 @@ when a later pointer call omits its coordinate space, it remains bound to the
 newest returned frame. Active-window clicks fail safely if focus changed after
 observation. Every result also reports whether the coarse visual state materially
 changed, which lets the worker reject a missed click as non-progress.
-Chromium's rendered network-error documents remain visible evidence, but are
-tagged as failed navigation and release the sticky browser action space; a
-connection-refused page can never count as successful GUI verification.
+Chromium keeps rendered network and HTTP error pages visible and tags them as
+failed navigation. The receipt includes the HTTP status when available and
+releases the sticky browser action space for recovery.
 Actionable DOM controls are always re-resolved through live CDP geometry. For
 canvas, challenge, and image targets on Jetson, the conversational vision pass
 supplies a concise referring expression and an isolated resident Moondream 2

@@ -280,15 +280,22 @@ def _challenge_metadata(title: str, url: str, visible_text: str) -> dict[str, An
     return {}
 
 
-def _navigation_error_metadata(url: str, visible_text: str) -> dict[str, Any]:
-    """Make Chromium's rendered network-error document explicit evidence."""
+def _navigation_error_metadata(
+    url: str, visible_text: str, http_status: object = None,
+) -> dict[str, Any]:
+    """Identify network and HTTP errors in rendered navigation receipts."""
 
-    if not url.casefold().startswith("chrome-error://"):
+    http_error = type(http_status) is int and 400 <= http_status <= 599
+    if not http_error and not url.casefold().startswith("chrome-error://"):
         return {}
     detail = " ".join(visible_text.split())[:500]
+    message = detail or "Chromium rendered a navigation error page."
+    if http_error:
+        message = f"The document returned HTTP {http_status}. {detail}".strip()
     return {
         "error": "browser_navigation_error",
-        "message": detail or "Chromium rendered a navigation error page.",
+        "message": message,
+        **({"http_status": http_status} if http_error else {}),
         "failure_scope": "target_state",
         "task_blocked": False,
         "retryable": False,
@@ -565,6 +572,7 @@ _SNAPSHOT_SCRIPT = r"""
     truncated: allCandidates.length > 120 || (document.body?.innerText || '').length > 12000,
     url: location.href,
     ready_state: document.readyState,
+    http_status: globalThis.performance?.getEntriesByType('navigation')[0]?.responseStatus ?? null,
     viewport: {width: innerWidth, height: innerHeight, scroll_y: Math.round(scrollY)},
     visible_text: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 12000),
     elements
@@ -1278,7 +1286,7 @@ class BrowserAutomationStore:
             )
         )
         result.update(_challenge_metadata(title, url, visible_text))
-        result.update(_navigation_error_metadata(url, visible_text))
+        result.update(_navigation_error_metadata(url, visible_text, raw.get("http_status")))
         return result
 
     def _element(self, session: _BrowserSession, element_id: Any) -> dict[str, Any]:
