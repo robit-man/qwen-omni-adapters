@@ -12,7 +12,7 @@ In Qwen Omni Adapters, open the tray model list and select **Phosphor IQ3_XXS (O
 
 For a fresh Orin deployment, set `OMNI_PHOSPHOR_PYTHON` in the checkout’s `.env` to the Python executable with the JetPack CUDA build of PyTorch and the speech runtime dependencies. `OMNI_PHOSPHOR_PYTHONPATH` can point to separately installed speech dependencies. Then run `./deploy.sh phosphor` from the Qwen Omni Adapters checkout.
 
-The preview uses a 4,096-token context and the bundled voice by default. It keeps the existing Omni audio and vision projector. Private voice enrollments can be selected with `OMNI_PHOSPHOR_VOICE_DIR` on the appliance. The preview is intended for evaluation.
+The preview uses a 4,096-token context. Its speech layer includes the default voice profile enrolled from three recordings. Pull the current tag with an updated Qwen Omni Adapters checkout to use the bundled profile automatically. You can select a private enrollment with `OMNI_PHOSPHOR_VOICE_DIR` on the appliance.
 
 ## Upstream credits
 

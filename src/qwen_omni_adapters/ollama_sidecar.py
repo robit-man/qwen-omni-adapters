@@ -16,7 +16,6 @@ from qwen_omni_adapters.phosphor_assets import (
     WEIGHT_SHA256,
     phosphor_cache,
     prepare_phosphor,
-    preview_descriptor,
     verify_phosphor_layer,
 )
 from qwen_omni_adapters.single_gguf import (
@@ -339,7 +338,7 @@ def _resolve_phosphor(manifest: dict, path: Path, root: Path) -> dict:
     blob = root / "blobs" / digest.replace(":", "-", 1)
     if not blob.is_file() or blob.stat().st_size != layers[0].get("size"):
         raise OllamaSidecarError("Sophon speech blob is missing or has the wrong size")
-    verify_phosphor_layer(blob)
+    speech_manifest = verify_phosphor_layer(blob)
     layers_by_name = _resolve_standard_layers(manifest, root)
     for name, expected in (("language_model", WEIGHT_SHA256), ("projector", PROJECTOR_SHA256)):
         layer = layers_by_name.get(name)
@@ -350,7 +349,7 @@ def _resolve_phosphor(manifest: dict, path: Path, root: Path) -> dict:
         "manifest": str(path),
         "layer": layers[0],
         "bundle": str(blob),
-        "inspection": {"valid": True, "manifest": json.loads(preview_descriptor())},
+        "inspection": {"valid": True, "manifest": speech_manifest},
         "profile": "trained-audio-bridge",
         "split_projector": False,
         "speech_backend": "sophon",

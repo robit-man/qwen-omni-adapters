@@ -37,7 +37,12 @@ SPEECH_FILES = {
 }
 
 
-def preview_descriptor() -> bytes:
+DEFAULT_VOICE_FILE = "voices/chelsie.safetensors"
+CLONED_DEFAULT_VOICE = (2199736, "dca0af81d8862fe22b42f110341666bd029079446cbf3a1b76e0bdc9b3d40de1")
+
+
+def preview_descriptor(*, cloned_default: bool = False) -> bytes:
+    files = SPEECH_FILES if not cloned_default else {**SPEECH_FILES, DEFAULT_VOICE_FILE: CLONED_DEFAULT_VOICE}
     return (json.dumps({
         "schema": PHOSPHOR_LAYER_TYPE,
         "backplane_sha256": WEIGHT_SHA256,
@@ -45,7 +50,7 @@ def preview_descriptor() -> bytes:
         "speech_source": SOPHON_SOURCE,
         "speech_code_archive_sha256": ARCHIVE_SHA256,
         "speech_code_revision": UPSTREAM_COMMIT,
-        "speech_files": {k: {"bytes": v[0], "sha256": v[1]} for k, v in SPEECH_FILES.items()},
+        "speech_files": {k: {"bytes": v[0], "sha256": v[1]} for k, v in files.items()},
     }, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
@@ -61,11 +66,12 @@ def _speech_member(name: str) -> str:
     return "speech/" + (name.replace("thinker/", "base/", 1) if name.startswith("thinker/") else name)
 
 
-def pack_phosphor_layer(destination: Path, speech: Path, source_archive: Path) -> None:
+def pack_phosphor_layer(destination: Path, speech: Path, source_archive: Path, *, cloned_default: bool = False) -> None:
     """Reproducibly package the pinned speech assets as a single Ollama layer."""
     from io import BytesIO
 
-    files = {_speech_member(name): (size, digest) for name, (size, digest) in SPEECH_FILES.items()}
+    pins = json.loads(preview_descriptor(cloned_default=cloned_default))["speech_files"]
+    files = {_speech_member(name): (metadata["bytes"], metadata["sha256"]) for name, metadata in pins.items()}
     files["source.tar.gz"] = (source_archive.stat().st_size, ARCHIVE_SHA256)
 
     def add_bytes(archive: tarfile.TarFile, name: str, data: bytes) -> None:
@@ -74,7 +80,7 @@ def pack_phosphor_layer(destination: Path, speech: Path, source_archive: Path) -
         archive.addfile(info, BytesIO(data))
 
     with tarfile.open(destination, mode="x") as archive:
-        add_bytes(archive, "manifest.json", preview_descriptor())
+        add_bytes(archive, "manifest.json", preview_descriptor(cloned_default=cloned_default))
         for name, (size, digest) in files.items():
             path = source_archive if name == "source.tar.gz" else speech / name.removeprefix("speech/")
             if path.stat().st_size != size or file_sha256(path) != digest:
@@ -85,26 +91,32 @@ def pack_phosphor_layer(destination: Path, speech: Path, source_archive: Path) -
                 archive.addfile(info, handle)
 
 
-def verify_phosphor_layer(blob: Path) -> None:
+def verify_phosphor_layer(blob: Path) -> dict:
     with tarfile.open(blob, mode="r:") as archive:
         members = archive.getmembers()
-        expected = {_speech_member(name): metadata[0] for name, metadata in SPEECH_FILES.items()}
-        expected["manifest.json"] = len(preview_descriptor())
-        expected["source.tar.gz"] = None
-        if len(members) != len(expected) or {member.name for member in members} != set(expected):
+        if (len(members) != len(SPEECH_FILES) + 2
+                or {member.name for member in members} != {
+                    *map(_speech_member, SPEECH_FILES), "manifest.json", "source.tar.gz",
+                }):
             raise RuntimeError("unexpected file inventory in the Sophon layer")
-        for member in members:
-            size = expected[member.name]
-            if not member.isfile() or (size is not None and member.size != size):
-                raise RuntimeError(f"unexpected Sophon layer member: {member.name}")
+        if any(not member.isfile() for member in members):
+            raise RuntimeError("unexpected non-file member in the Sophon layer")
+        legacy = preview_descriptor()
+        cloned = preview_descriptor(cloned_default=True)
         with archive.extractfile("manifest.json") as manifest:
-            if manifest.read() != preview_descriptor():
-                raise RuntimeError("Sophon layer manifest differs from the preview pins")
+            descriptor = manifest.read(max(len(legacy), len(cloned)) + 1)
+        if descriptor not in (legacy, cloned):
+            raise RuntimeError("Sophon layer manifest differs from the preview pins")
+        pins = json.loads(descriptor)
+        for name, metadata in pins["speech_files"].items():
+            if archive.getmember(_speech_member(name)).size != metadata["bytes"]:
+                raise RuntimeError(f"unexpected Sophon layer member: {name}")
+        return pins
 
 
 def prepare_phosphor(blob: Path, root: Path) -> tuple[Path, Path]:
     """Materialize speech and worker code exclusively from the installed Ollama layer."""
-    verify_phosphor_layer(blob)
+    pins = verify_phosphor_layer(blob)["speech_files"]
     root.mkdir(parents=True, exist_ok=True)
     destination = root / blob.name
     entry = destination / "upstream" / "sophon_expressive" / "talker220_server.py"
@@ -114,7 +126,7 @@ def prepare_phosphor(blob: Path, root: Path) -> tuple[Path, Path]:
         stage = Path(staging) / "payload"
         stage.mkdir()
         with tarfile.open(blob, mode="r:") as archive:
-            files = {_speech_member(name): metadata[1] for name, metadata in SPEECH_FILES.items()}
+            files = {_speech_member(name): metadata["sha256"] for name, metadata in pins.items()}
             files["source.tar.gz"] = ARCHIVE_SHA256
             for name, digest in files.items():
                 target = stage / name

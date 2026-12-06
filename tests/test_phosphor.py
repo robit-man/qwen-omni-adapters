@@ -11,11 +11,18 @@ from qwen_omni_adapters.model_catalog import MODEL_BY_TAG
 from qwen_omni_adapters.sophon_speech import normalize_phosphor_text
 
 
-def test_phosphor_bundle_uses_only_its_verified_local_layers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cloned_default", (False, True))
+def test_phosphor_bundle_uses_only_its_verified_local_layers(tmp_path, monkeypatch, cloned_default):
     speech = tmp_path / "speech"
     speech.mkdir()
     weights = b"test speech weights"
     (speech / "model.safetensors").write_bytes(weights)
+    voice_path = speech / phosphor_assets.DEFAULT_VOICE_FILE
+    voice_path.parent.mkdir()
+    voice = b"three-reference default" if cloned_default else b"original default"
+    voice_path.write_bytes(voice)
+    voice_pin = (len(voice), hashlib.sha256(voice).hexdigest())
+    monkeypatch.setattr(phosphor_assets, "CLONED_DEFAULT_VOICE", voice_pin)
     code = tmp_path / "source.tar.gz"
     entry = b"worker\\n"
     with tarfile.open(code, "w:gz") as archive:
@@ -26,14 +33,18 @@ def test_phosphor_bundle_uses_only_its_verified_local_layers(tmp_path, monkeypat
         archive.addfile(member, io.BytesIO(entry))
     monkeypatch.setattr(
         phosphor_assets, "SPEECH_FILES",
-        {"model.safetensors": (len(weights), hashlib.sha256(weights).hexdigest())},
+        {"model.safetensors": (len(weights), hashlib.sha256(weights).hexdigest()),
+         phosphor_assets.DEFAULT_VOICE_FILE: voice_pin if not cloned_default else (0, "old-pin")},
     )
     monkeypatch.setattr(phosphor_assets, "ARCHIVE_SHA256", phosphor_assets.file_sha256(code))
     bundle = tmp_path / "phosphor.tar"
-    phosphor_assets.pack_phosphor_layer(bundle, speech, code)
+    phosphor_assets.pack_phosphor_layer(bundle, speech, code, cloned_default=cloned_default)
+    receipt = phosphor_assets.verify_phosphor_layer(bundle)
+    assert receipt["speech_files"][phosphor_assets.DEFAULT_VOICE_FILE]["sha256"] == voice_pin[1]
     dest, worker = phosphor_assets.prepare_phosphor(bundle, tmp_path / "components")
     assert (dest / "model.safetensors").read_bytes() == weights
     assert worker.read_bytes() == entry
+    assert (dest / phosphor_assets.DEFAULT_VOICE_FILE).read_bytes() == voice
     assert json.loads(phosphor_assets.preview_descriptor())["schema"] == phosphor_assets.PHOSPHOR_LAYER_TYPE
     with tarfile.open(bundle, "a") as archive:
         archive.addfile(tarfile.TarInfo("unrecognized"))
